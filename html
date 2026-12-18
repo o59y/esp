@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WiFi Sensing Lab</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-apple-system,system-ui,sans-serif}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  video{display:none}
+  #start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000;z-index:2}
+  #start button{background:#111;color:#7CFF8C;border:1px solid #7CFF8C;border-radius:14px;padding:16px 28px;font-size:18px;box-shadow:0 0 12px #7CFF8C55}
+</style>
+</head>
+<body>
+<div id="start"><button id="go">تشغيل الكاميرا</button></div>
+<canvas id="c"></canvas>
+<video id="v" playsinline muted></video>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+<script>
+const video = document.getElementById('v');
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+const small = document.createElement('canvas');
+small.width = 160; small.height = 120;
+const sctx = small.getContext('2d', { willReadFrequently: true });
+
+const N = 64;
+const base = Array.from({ length: N }, () => 0.3 + Math.random() * 0.3);
+let prevGray = null, motion = 0, lastT = performance.now();
+const GREEN = '#7CFF8C', YELLOW = '#FFD23C', ORANGE = '#FF8C00', RED = '#E63C3C';
+
+function resize() {
+  cv.width = innerWidth * devicePixelRatio;
+  cv.height = innerHeight * devicePixelRatio;
+}
+resize();
+addEventListener('resize', resize);
+
+// ---------- مستوى الحركة من الصورة ----------
+function motionFromFrame(img) {
+  sctx.drawImage(img, 0, 0, small.width, small.height);
+  const d = sctx.getImageData(0, 0, small.width, small.height).data;
+  const g = new Uint8Array(small.width * small.height);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    g[j] = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+  }
+  let changed = 0;
+  if (prevGray) {
+    for (let j = 0; j < g.length; j++) if (Math.abs(g[j] - prevGray[j]) > 25) changed++;
+  }
+  prevGray = g;
+  return Math.min((changed / g.length) * 10, 1);
+}
+
+// ---------- كشف رفع الذراعين ----------
+function armsUp(lm) {
+  const ls = lm[11], rs = lm[12], lw = lm[15], rw = lm[16];
+  const ok = [ls, rs, lw, rw].every(p => (p.visibility ?? 1) > 0.5);
+  return ok && lw.y < ls.y && rw.y < rs.y;
+}
+
+// ---------- أدوات الرسم ----------
+function drawTopBar(status, fps) {
+  const W = innerWidth;
+  ctx.fillStyle = 'rgba(0,0,0,.6)';
+  ctx.fillRect(0, 0, W, 34);
+  ctx.font = '13px monospace';
+  ctx.fillStyle = GREEN;
+  ctx.fillText('WIFI SENSING - LAB', 10, 22);
+  ctx.fillStyle = '#eee';
+  ctx.fillText(status, W / 2 - 80, 22);
+  ctx.fillStyle = RED;
+  ctx.beginPath(); ctx.arc(W - 205, 17, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#eee';
+  ctx.fillText('REC CAM 01  ' + new Date().toLocaleTimeString() + '  ' + fps.toFixed(0) + 'fps', W - 190, 22);
+}
+
+function drawCSI(pct) {
+  const H = innerHeight;
+  const amps = base.map((b, i) =>
+    Math.min(1, Math.max(0,
+      b + (Math.random() - 0.5) * 0.1 +
+      Math.sin(i / 4 + Date.now() / 300) * 0.1 * motion +
+      (Math.random() - 0.5) * motion * 0.8)));
+
+  const x = 10, y = H - 130, pw = 290, ph = 120;
+  ctx.fillStyle = 'rgba(20,20,20,.65)';
+  ctx.strokeStyle = '#888';
+  ctx.beginPath(); ctx.roundRect(x, y, pw, ph, 10); ctx.fill(); ctx.stroke();
+
+  ctx.font = '12px monospace';
+  ctx.fillStyle = '#eee';
+  ctx.fillText(N + ' SUBCARRIERS', x + 10, y + 18);
+  ctx.fillStyle = YELLOW;
+  ctx.fillText('MOTION ' + pct.toFixed(0) + '%', x + pw - 110, y + 18);
+
+  const bw = (pw - 20) / N, ah = ph - 40;
+  ctx.fillStyle = YELLOW;
+  amps.forEach((a, i) => {
+    const bh = a * ah;
+    ctx.fillRect(x + 10 + i * bw, y + 30 + ah - bh, bw - 1, bh);
+  });
+}
+
+// ---------- Pose ----------
+const pose = new Pose({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}`
+});
+pose.setOptions({
+  modelComplexity: 1,
+  smoothLandmarks: true,
+  minDetectionConfidence: 0.5,
+  minTrackingConfidence: 0.5
+});
+pose.onResults(onResults);
+
+function onResults(r) {
+  const now = performance.now();
+  const fps = 1000 / (now - lastT);
+  lastT = now;
+
+  const W = innerWidth, H = innerHeight;
+  const iw = r.image.width, ih = r.image.height;
+  const s = Math.max(W / iw, H / ih);          // تعبئة الشاشة (cover)
+  const dx = (W - iw * s) / 2, dy = (H - ih * s) / 2;
+
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(r.image, dx, dy, iw * s, ih * s);
+
+  motion = motion * 0.7 + motionFromFrame(r.image) * 0.3;
+
+  const lm = r.poseLandmarks;
+  if (lm) {
+    const P = p => [p.x * iw * s + dx, p.y * ih * s + dy];
+
+    // الهيكل العظمي
+    ctx.strokeStyle = YELLOW;
+    ctx.lineWidth = 3;
+    for (const [a, b] of POSE_CONNECTIONS) {
+      const A = lm[a], B = lm[b];
+      if ((A.visibility ?? 1) < 0.5 || (B.visibility ?? 1) < 0.5) continue;
+      const [x1, y1] = P(A), [x2, y2] = P(B);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+    ctx.fillStyle = ORANGE;
+    for (const p of lm) {
+      if ((p.visibility ?? 1) < 0.5) continue;
+      const [x, y] = P(p);
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // الصندوق والتسمية
+    const gesture = armsUp(lm);
+    const xs = lm.map(p => P(p)[0]), ys = lm.map(p => P(p)[1]);
+    const x1 = Math.min(...xs) - 20, y1 = Math.min(...ys) - 20;
+    const x2 = Math.max(...xs) + 20, y2 = Math.max(...ys) + 20;
+    const c = gesture ? RED : GREEN;
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    const label = gesture ? 'GESTURE: ARMS UP' : 'PERSON';
+    ctx.font = '13px monospace';
+    const tw = ctx.measureText(label).width + 10;
+    ctx.fillStyle = c;
+    ctx.fillRect(x1, y1 - 20, tw, 20);
+    ctx.fillStyle = '#000';
+    ctx.fillText(label, x1 + 5, y1 - 6);
+
+    drawTopBar('CAMERA: PERSON VISIBLE', fps);
+  } else {
+    drawTopBar('CAMERA: SCANNING', fps);
+  }
+
+  drawCSI(motion * 100);
+}
+
+// ---------- تشغيل الكاميرا ----------
+async function loop() {
+  if (video.readyState >= 2) await pose.send({ image: video });
+  requestAnimationFrame(loop);
+}
+
+async function start() {
+  document.getElementById('start').style.display = 'none';
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: 1280, height: 720 },
+    audio: false
+  });
+  video.srcObject = stream;
+  await video.play();
+  loop();
+}
+
+document.getElementById('go').onclick = start;
+</script>
+</body>
+</html>
